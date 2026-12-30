@@ -33,8 +33,13 @@ jobs:
       - uses: devlab-group/mcp-scanner-action@v1
 ```
 
-The findings appear in the job summary, in the Security tab and next to the changed lines of a pull request. The job
-stays green until you choose what should fail it.
+The findings appear in the job summary, in the Security tab of a public repository and next to the changed lines of a
+pull request. The job stays green until you choose what should fail it. GitHub adds a check of its own to pull requests, "Code scanning
+results", and that one fails on a new finding of high severity. Its threshold is in the repository's settings, under
+"Advanced Security".
+
+Put the step before the ones that install or build: generated code in `dist` is read like your own. A repository that
+uses a merge queue also needs `merge_group:` under `on`.
 
 ## Fail the job on a finding
 
@@ -46,19 +51,26 @@ stays green until you choose what should fail it.
 
 `low`, `medium`, `high` and `critical` name the lowest severity that fails the job.
 
-To accept a finding, put its `id` from the JSON report and a reason into a file and name the file in `baseline`:
+To accept a finding, put its id from the job summary and a reason into a file and name the file in `baseline`:
 
 ```yaml
 # .github/mcp-scanner-baseline.yaml
 f_1a2b3c4d5e6f7089: "the command is fixed, only its argument changes"
 ```
 
+The id belongs to the place in the code. When lines above the finding are added or removed, or `path` changes, it gets a
+new id and has to be accepted again. The baseline and the `config` file decide what fails the job, so review changes to
+them like changes to a workflow.
+
 ## What "incomplete" means
 
 The scanner says what it could not read or follow, for example a tool registered under a name computed at run time.
 Such a scan is `PARTIAL`, and the summary lists the gaps. This is common in larger projects and does not fail the job.
-A scan that could check nothing at all, for
-example because `path` names the wrong folder, always fails. Set `fail-on-incomplete: true` if your project has no gaps and should stay that way.
+Set `fail-on-incomplete: true` if your project has no gaps and should stay that way.
+
+A scan that could check nothing at all always fails: `path` names the wrong folder, or the code is in a language that the
+scanner does not read. In a tree of more than 20,000 files a part is not read, and the summary says so: name the
+folder of the server in `path`.
 
 ## A server in a folder of a larger repository
 
@@ -69,7 +81,7 @@ example because `path` names the wrong folder, always fails. Set `fail-on-incomp
 
 ## A running server
 
-Checks authentication, the protocol and the tool descriptions of a live server. No tool is called.
+Checks authentication, the protocol and the tool descriptions of a live server. None of its tools is called.
 
 ```yaml
       - run: node dist/server.js --port 3000 &
@@ -92,7 +104,9 @@ Checks authentication, the protocol and the tool descriptions of a live server. 
 | `config` | | [Configuration file](https://github.com/devlab-group/mcp-scanner/blob/master/docs/cli.md#mcp-scanner-config) of mcp-scanner |
 | `analyzers` | all that apply | Comma-separated list of [analyzers](https://github.com/devlab-group/mcp-scanner/blob/master/docs/analyzers/README.md) |
 | `allow-private-networks` | `false` | Allow a `url` on localhost or in a private network |
-| `upload-sarif` | `true` | Show the findings in the Security tab |
+| `upload-sarif` | `auto` | Show the findings in the Security tab. `auto` does it in a public repository. A private one needs GitHub Code Security and `true` |
+
+Paths start at the top of the workspace. `defaults.run` of the workflow does not change them.
 
 ## Outputs
 
@@ -114,8 +128,8 @@ Checks authentication, the protocol and the tool descriptions of a live server. 
   is sent to DevLab, and there is no telemetry.
 
 Linux, macOS and Windows runners work, on x64 and ARM. A self-hosted runner or the container of a job needs `bash`,
-`curl`, `jq` and `awk`. The scanner does not use a proxy: where OSV.dev cannot be reached directly, the scan is
-incomplete and the rest of it still counts.
+`curl`, `jq` and `awk`, and access to github.com for the download. The scanner does not use a proxy: where OSV.dev cannot
+be reached directly, the scan is incomplete and the rest of it still counts. GitHub Enterprise Server is not tested.
 
 ## Show it in your README
 

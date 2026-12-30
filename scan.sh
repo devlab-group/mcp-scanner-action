@@ -11,7 +11,7 @@ here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 summary=${GITHUB_STEP_SUMMARY:-/dev/null}
 
 # text for a workflow command: a line break in it would start a new command
-escape() { local t=${1//'%'/'%25'}; t=${t//$'\r'/'%0D'}; printf '%s' "${t//$'\n'/'%0A'}"; }
+escape() { local t=${1//'%'/'%25'}; t=${t//$'\r'/'%0D'}; t=${t//$'\n'/'%0A'}; printf '%s' "$t"; }
 die() { printf '::error title=MCP Scanner::%s\n' "$(escape "$1")"; exit 1; }
 # one line each: a folder name with a line break must not become a second output
 output() { printf '%s=%s\n' "$1" "${2//[$'\r\n']/ }" >> "$GITHUB_OUTPUT"; }
@@ -22,6 +22,7 @@ yes_no() { case "$2" in true | false) ;; *) die "$1 must be true or false, not \
 
 yes_no fail-on-incomplete "$IN_FAIL_ON_INCOMPLETE"
 yes_no allow-private-networks "$IN_ALLOW_PRIVATE_NETWORKS"
+case "$IN_UPLOAD_SARIF" in auto | true | false) ;; *) die "upload-sarif must be auto, true or false, not \"$IN_UPLOAD_SARIF\"." ;; esac
 case "$IN_FAIL_ON" in none | low | medium | high | critical) ;; *) die "fail-on must be none, low, medium, high or critical, not \"$IN_FAIL_ON\"." ;; esac
 for tool in curl jq awk; do
   command -v $tool >/dev/null || die "$tool is not installed on this runner or in the container of the job. GitHub's own runners have it."
@@ -37,7 +38,7 @@ case "$RUNNER_ARCH" in X64) arch=amd64 ;; ARM64) arch=arm64 ;; *) die "There is 
 if [ "$os" = windows ]; then arch=amd64; ext=.exe; else ext=; fi
 name=mcp-scanner_${os}_$arch$ext
 scanner=$work/$name
-curl --fail --silent --show-error --location --proto '=https' --retry 3 --output "$scanner" "$RELEASES/$VERSION/$name" || die "Could not download $name $VERSION from GitHub."
+curl --fail --silent --show-error --location --proto '=https' --retry 3 --connect-timeout 30 --max-time 300 --output "$scanner" "$RELEASES/$VERSION/$name" || die "Could not download $name $VERSION from GitHub."
 want=$(awk -v n="$name" '$2 == n { print $1 }' "$here/checksums.txt")
 if command -v sha256sum >/dev/null; then got=$(sha256sum < "$scanner"); else got=$(shasum -a 256 < "$scanner"); fi
 [ -n "$want" ] && [ "${got%% *}" = "$want" ] || die "The checksum of $name $VERSION is wrong. The file was not started."
@@ -73,6 +74,7 @@ else
   target=(source "$IN_PATH")
   shown=${prefix:-the whole repository}
   shown=${shown%/}
+  $in_repo || shown=$IN_PATH
 fi
 
 # ---- the scan. The scanner writes one format per run, so a folder is read twice, at the same time.
@@ -111,11 +113,8 @@ report annotations
 if $in_repo && [ -s "$work/raw.sarif" ]; then
   # paths from the top of the repository; GitHub refuses a file with a result that names no place
   sarif=$work/results.sarif
-  q --arg prefix "$prefix" '
-    .runs[].results |= ((. // [])
-      | map(select((.locations // []) | length > 0)
-      | .locations[].physicalLocation.artifactLocation.uri |= ($prefix + . | split("/") | map(@uri) | join("/"))))' \
-    < "$work/raw.sarif" > "$sarif"
+  # a report that cannot be read must not fail a job that has its findings in the summary
+  q --arg prefix "$prefix" --slurpfile report "$(native "$json")" -f "$(native "$here/sarif.jq")" < "$work/raw.sarif" > "$sarif" || sarif=
 fi
 
 if $in_repo && [ -z "$sarif" ]; then
@@ -129,6 +128,7 @@ output findings "$findings"
 output blocking "$blocking"
 output json-file "$(native "$json")"
 output sarif-file "$(native "$sarif")"
+output top "$(native "${top:-}")"
 # two scans in one job need two categories, or the second replaces the first in the Security tab
 output category "mcp-scanner$(printf '%s' "${prefix:+/${prefix%/}}" | tr -c 'A-Za-z0-9/._-' '-')"
 if [ "$blocking" -gt 0 ]; then

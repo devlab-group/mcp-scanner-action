@@ -31,8 +31,8 @@ inputs:
     description: Allow a url on localhost or in a private network, for a server that the same job has started.
     default: "false"
   upload-sarif:
-    description: "Show the findings in the repository's Security tab. Needs the permission security-events: write."
-    default: "true"
+    description: "Show the findings in the repository's Security tab: auto (in a public repository), true or false. Needs the permission security-events: write."
+    default: auto
 
 outputs:
   status:
@@ -69,21 +69,25 @@ runs:
         IN_CONFIG: ${{ inputs.config }}
         IN_ANALYZERS: ${{ inputs.analyzers }}
         IN_ALLOW_PRIVATE_NETWORKS: ${{ inputs.allow-private-networks }}
+        IN_UPLOAD_SARIF: ${{ inputs.upload-sarif }}
       run: bash "$GITHUB_ACTION_PATH/scan.sh"
 
     - id: upload
-      if: inputs.upload-sarif == 'true' && steps.scan.outputs.sarif-file != ''
+      # without GitHub Code Security a private repository has no such tab, and every upload would end in an error message
+      if: steps.scan.outputs.sarif-file != '' && (inputs.upload-sarif == 'true' || (inputs.upload-sarif == 'auto' && !github.event.repository.private))
       # a missing permission or a repository without code scanning must not fail the job
       continue-on-error: true
       uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
       with:
         sarif_file: ${{ steps.scan.outputs.sarif-file }}
         category: ${{ steps.scan.outputs.category }}
+        # the top of the repository: actions/checkout may have put it below the workspace
+        checkout_path: ${{ steps.scan.outputs.top }}
 
     - if: steps.upload.outcome == 'failure'
       shell: bash
       run: |
-        echo "::notice title=MCP Scanner::The findings are in the job summary but not in the Security tab. The job needs 'security-events: write', and a private repository needs GitHub Code Security. To turn the upload off, set 'upload-sarif: false'."
+        echo "::notice title=MCP Scanner::The findings are in the job summary but not in the Security tab: the upload step above says why. Most often the job lacks 'security-events: write', or the repository is private and has no GitHub Code Security. To turn the upload off, set 'upload-sarif: false'."
 
     - if: steps.scan.outputs.fail != ''
       shell: bash
