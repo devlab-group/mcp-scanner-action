@@ -1,0 +1,95 @@
+name: DevLab MCP Scanner
+description: Finds security problems in MCP servers. Reads the code, does not run it. Results in the Security tab and job summary.
+author: DevLab
+branding:
+  icon: shield
+  color: gray-dark
+
+inputs:
+  path:
+    description: Folder with the source code of the MCP server.
+    default: "."
+  url:
+    description: Address of a running MCP server. When set, the server is scanned instead of the source code.
+    default: ""
+  fail-on:
+    description: "Lowest severity that fails the job: low, medium, high, critical, or none to only report."
+    default: none
+  fail-on-incomplete:
+    description: Fail the job when the scanner could not read or follow a part of the code.
+    default: "false"
+  baseline:
+    description: YAML file with accepted findings, "finding-id reason" pairs. They stay in the report and do not fail the job.
+    default: ""
+  config:
+    description: Configuration file of mcp-scanner.
+    default: ""
+  analyzers:
+    description: Comma-separated analyzers to run. Empty runs every one that applies.
+    default: ""
+  allow-private-networks:
+    description: Allow a url on localhost or in a private network, for a server that the same job has started.
+    default: "false"
+  upload-sarif:
+    description: "Show the findings in the repository's Security tab. Needs the permission security-events: write."
+    default: "true"
+
+outputs:
+  status:
+    description: "COMPLETED, PARTIAL, ERROR or SKIPPED. Anything but COMPLETED means that a part was not checked."
+    value: ${{ steps.scan.outputs.status }}
+  verdict:
+    description: "SAFE, UNSAFE or UNKNOWN."
+    value: ${{ steps.scan.outputs.verdict }}
+  findings:
+    description: Number of findings, without the accepted ones.
+    value: ${{ steps.scan.outputs.findings }}
+  blocking:
+    description: Number of findings at or above fail-on.
+    value: ${{ steps.scan.outputs.blocking }}
+  json-file:
+    description: Path of the full report as JSON.
+    value: ${{ steps.scan.outputs.json-file }}
+  sarif-file:
+    description: Path of the report as SARIF. Empty when a url was scanned.
+    value: ${{ steps.scan.outputs.sarif-file }}
+
+runs:
+  using: composite
+  steps:
+    - id: scan
+      shell: bash
+      # inputs reach the script as variables, never as a part of its text
+      env:
+        IN_PATH: ${{ inputs.path }}
+        IN_URL: ${{ inputs.url }}
+        IN_FAIL_ON: ${{ inputs.fail-on }}
+        IN_FAIL_ON_INCOMPLETE: ${{ inputs.fail-on-incomplete }}
+        IN_BASELINE: ${{ inputs.baseline }}
+        IN_CONFIG: ${{ inputs.config }}
+        IN_ANALYZERS: ${{ inputs.analyzers }}
+        IN_ALLOW_PRIVATE_NETWORKS: ${{ inputs.allow-private-networks }}
+        ACTION_DIR: ${{ github.action_path }}
+      run: bash "$ACTION_DIR/scan.sh"
+
+    - id: upload
+      if: inputs.upload-sarif == 'true' && steps.scan.outputs.sarif-file != ''
+      # a missing permission or a repository without code scanning must not fail the job
+      continue-on-error: true
+      uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+      with:
+        sarif_file: ${{ steps.scan.outputs.sarif-file }}
+        category: ${{ steps.scan.outputs.category }}
+
+    - if: steps.upload.outcome == 'failure'
+      shell: bash
+      run: |
+        echo "::notice title=MCP Scanner::The findings are in the job summary but not in the Security tab. The job needs 'security-events: write', and a private repository needs GitHub Code Security. To turn the upload off, set 'upload-sarif: false'."
+
+    - if: steps.scan.outputs.fail != ''
+      shell: bash
+      env:
+        FAIL: ${{ steps.scan.outputs.fail }}
+      run: |
+        echo "::error title=MCP Scanner::$FAIL"
+        exit 1
