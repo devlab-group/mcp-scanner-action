@@ -34,9 +34,9 @@ jobs:
 ```
 
 The findings appear in the job summary, in the Security tab of a public repository and next to the changed lines of a
-pull request. The job stays green until you choose what should fail it. GitHub adds a check of its own to pull requests, "Code scanning
-results", and that one fails on a new finding of high severity. Its threshold is in the repository's settings, under
-"Advanced Security".
+pull request. The job stays green until you choose what should fail it. GitHub adds a check of its own to pull requests,
+"Code scanning results", and that one fails on a new finding of high severity. Its threshold is in the repository's
+settings, under "Advanced Security".
 
 Put the step before the ones that install or build: generated code in `dist` is read like your own. A repository that
 uses a merge queue also needs `merge_group:` under `on`.
@@ -123,7 +123,7 @@ Paths start at the top of the workspace. `defaults.run` of the workflow does not
 - The scanner is the released binary of mcp-scanner v1.4.1. Its checksum is in this repository, and a file with another
   checksum is not started.
 - Use the `pull_request` event, not `pull_request_target`. A pull request from a fork needs no secret to be scanned.
-- For the strictest setup pin the action to a commit: `devlab-group/mcp-scanner-action@<commit> # v1.0.0`.
+- For the strictest setup pin the action to a commit: `devlab-group/mcp-scanner-action@<commit> # v1`.
 - Names and versions of your dependencies go to [OSV.dev](https://osv.dev) to look up known vulnerabilities. Nothing
   is sent to DevLab, and there is no telemetry.
 
