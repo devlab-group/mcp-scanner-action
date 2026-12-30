@@ -69,8 +69,7 @@ runs:
         IN_CONFIG: ${{ inputs.config }}
         IN_ANALYZERS: ${{ inputs.analyzers }}
         IN_ALLOW_PRIVATE_NETWORKS: ${{ inputs.allow-private-networks }}
-        ACTION_DIR: ${{ github.action_path }}
-      run: bash "$ACTION_DIR/scan.sh"
+      run: bash "$GITHUB_ACTION_PATH/scan.sh"
 
     - id: upload
       if: inputs.upload-sarif == 'true' && steps.scan.outputs.sarif-file != ''

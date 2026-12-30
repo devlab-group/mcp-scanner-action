@@ -113,7 +113,9 @@ Checks authentication, the protocol and the tool descriptions of a live server. 
 - Names and versions of your dependencies go to [OSV.dev](https://osv.dev) to look up known vulnerabilities. Nothing
   is sent to DevLab, and there is no telemetry.
 
-Linux, macOS and Windows runners work. A self-hosted runner needs `bash`, `curl` and `jq`.
+Linux, macOS and Windows runners work, on x64 and ARM. A self-hosted runner or the container of a job needs `bash`,
+`curl`, `jq` and `awk`. The scanner does not use a proxy: where OSV.dev cannot be reached directly, the scan is
+incomplete and the rest of it still counts.
 
 ## Show it in your README
 

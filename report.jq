@@ -4,7 +4,8 @@
 def rank: {"CRITICAL": 4, "HIGH": 3, "MEDIUM": 2, "LOW": 1}[(. // "") | ascii_upcase] // 0;
 def clip($n): gsub("\\s+"; " ") | if length > $n then .[:$n - 1] + "…" else . end;
 def md: gsub("\\s+"; " ") | gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;") | gsub("(?<c>[\\\\`*_{}\\[\\]()#+!|~@$])"; "\\" + .c) | gsub("://"; "&#58;//");
-def link: split("/") | map(@uri) | join("/");
+# jq 1.6 leaves some characters as they are, which end or change a Markdown link
+def link: split("/") | map(@uri | gsub("\\("; "%28") | gsub("\\)"; "%29") | gsub("\\*"; "%2A") | gsub("!"; "%21") | gsub("'"; "%27")) | join("/");
 def word: gsub("[^A-Za-z_]"; "");
 def command: gsub("%"; "%25") | gsub("\r"; "%0D") | gsub("\n"; "%0A");
 def property: command | gsub(":"; "%3A") | gsub(","; "%2C");
@@ -26,14 +27,16 @@ def table: if length == 0 then empty else "| Severity | Finding | Where | Check 
 | [$all[] | select(.triage == "needs_review")] as $review
 | [$all[] | select(.triage == "context")] as $context
 | [$all[] | select(.triage != "needs_review" and .triage != "context")] as $main
-| if $mode == "counts" then (.status // "ERROR" | word), (.verdict // "UNKNOWN" | word), ($all | length), ($blocking | length)
+# not one file read or question answered; a scan that only missed a part, such as the vulnerability database, is not that
+| (.status == "ERROR" and ($all | length) == 0 and (.coverage.files_parsed // 0) == 0) as $nothing
+| if $mode == "counts" then (.status // "ERROR" | word), (.verdict // "UNKNOWN" | word), ($all | length), ($blocking | length), $nothing
   elif $mode == "annotations" then
     # GitHub shows ten of a kind for one step
     $blocking[:10][]
     | "::error title=\("MCP Scanner: \(.severity | ascii_downcase)" | property)" + (if $inRepo and (.file // "") != "" then ",file=\($prefix + .file | property),line=\(.line // 1)" else "" end)
       + "::\(named | clip(300) | command)"
   else
-    "## MCP Scanner: " + (if ($all | length) == 0 then {"COMPLETED": "no findings", "PARTIAL": "no findings, but the scan is incomplete"}[.status // ""] // "the scan did not work" else ($main | length | plural("finding"; "findings")) + (if ($review | length) > 0 then ", \($review | length) to review" else "" end) end),
+    "## MCP Scanner: " + (if ($all | length) == 0 then (if $nothing then "nothing was checked" elif .status == "COMPLETED" then "no findings" else "no findings, but the scan is incomplete" end) else ($main | length | plural("finding"; "findings")) + (if ($review | length) > 0 then ", \($review | length) to review" else "" end) end),
     "",
     "Scanned: \($shown | clip(200) | md). Verdict: **\(.verdict // "UNKNOWN" | md)**. mcp-scanner \(.scanner_version // "" | md).",
     (if (.status // "") != "COMPLETED" then

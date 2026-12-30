@@ -6,21 +6,29 @@ set -euo pipefail
 
 VERSION=v1.4.1
 RELEASES=https://github.com/devlab-group/mcp-scanner/releases/download
+# the folder of this script: github.action_path names a path outside the container when the job runs in one
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+summary=${GITHUB_STEP_SUMMARY:-/dev/null}
 
 # text for a workflow command: a line break in it would start a new command
 escape() { local t=${1//'%'/'%25'}; t=${t//$'\r'/'%0D'}; printf '%s' "${t//$'\n'/'%0A'}"; }
 die() { printf '::error title=MCP Scanner::%s\n' "$(escape "$1")"; exit 1; }
 # one line each: a folder name with a line break must not become a second output
 output() { printf '%s=%s\n' "$1" "${2//[$'\r\n']/ }" >> "$GITHUB_OUTPUT"; }
+# Git Bash rewrites arguments that look like paths. jq gets them as they are, and its own file as Windows writes it.
+native() { if [ -n "$1" ] && command -v cygpath >/dev/null; then cygpath -m "$1"; else printf '%s' "$1"; fi; }
+q() { MSYS2_ARG_CONV_EXCL='*' jq "$@"; }
 yes_no() { case "$2" in true | false) ;; *) die "$1 must be true or false, not \"$2\"." ;; esac; }
 
 yes_no fail-on-incomplete "$IN_FAIL_ON_INCOMPLETE"
 yes_no allow-private-networks "$IN_ALLOW_PRIVATE_NETWORKS"
 case "$IN_FAIL_ON" in none | low | medium | high | critical) ;; *) die "fail-on must be none, low, medium, high or critical, not \"$IN_FAIL_ON\"." ;; esac
-command -v jq >/dev/null || die "jq is not installed on this runner. GitHub's own runners have it."
+for tool in curl jq awk; do
+  command -v $tool >/dev/null || die "$tool is not installed on this runner or in the container of the job. GitHub's own runners have it."
+done
 
-temp=$RUNNER_TEMP
-if command -v cygpath >/dev/null; then temp=$(cygpath -u "$RUNNER_TEMP"); fi
+temp=${RUNNER_TEMP:-/tmp}
+if command -v cygpath >/dev/null; then temp=$(cygpath -u "$temp"); fi
 work=$(mktemp -d "$temp/mcp-scanner.XXXXXX")
 
 # ---- the scanner: the released binary, checked against the checksum in this repository
@@ -30,7 +38,7 @@ if [ "$os" = windows ]; then arch=amd64; ext=.exe; else ext=; fi
 name=mcp-scanner_${os}_$arch$ext
 scanner=$work/$name
 curl --fail --silent --show-error --location --proto '=https' --retry 3 --output "$scanner" "$RELEASES/$VERSION/$name" || die "Could not download $name $VERSION from GitHub."
-want=$(awk -v n="$name" '$2 == n { print $1 }' "$ACTION_DIR/checksums.txt")
+want=$(awk -v n="$name" '$2 == n { print $1 }' "$here/checksums.txt")
 if command -v sha256sum >/dev/null; then got=$(sha256sum < "$scanner"); else got=$(shasum -a 256 < "$scanner"); fi
 [ -n "$want" ] && [ "${got%% *}" = "$want" ] || die "The checksum of $name $VERSION is wrong. The file was not started."
 chmod +x "$scanner"
@@ -49,10 +57,18 @@ if [ -n "$IN_URL" ]; then
   shown=$IN_URL
 else
   [ -d "$IN_PATH" ] || die "There is no folder \"$IN_PATH\". Is actions/checkout in the job, before this step?"
-  # the report names files from the scanned folder on, GitHub from the top of the repository on
+  # The report names files from the scanned folder on, GitHub from the top of the repository on. The top is the nearest
+  # folder with a .git folder: checkout may have put the repository below the workspace. In a submodule .git is a file.
   root=$(cd -- "$IN_PATH" && pwd -P)
-  top=$(cd -- "$GITHUB_WORKSPACE" && pwd -P)
-  case "$root/" in "$top"/*) in_repo=true; prefix=${root#"$top"}; prefix=${prefix#/}; [ -z "$prefix" ] || prefix=$prefix/ ;; esac
+  workspace=$(cd -- "$GITHUB_WORKSPACE" && pwd -P)
+  case "$root/" in
+    "$workspace"/*)
+      in_repo=true
+      top=$root
+      while [ "$top" != "$workspace" ] && [ ! -d "$top/.git" ]; do top=$(dirname -- "$top"); done
+      prefix=${root#"$top"}; prefix=${prefix#/}; [ -z "$prefix" ] || prefix=$prefix/
+      ;;
+  esac
   case "$IN_PATH" in -*) IN_PATH=./$IN_PATH ;; esac
   target=(source "$IN_PATH")
   shown=${prefix:-the whole repository}
@@ -84,25 +100,28 @@ esac
 
 # ---- the report
 report() {
-  jq -r --arg mode "$1" --arg failOn "$IN_FAIL_ON" --arg prefix "$prefix" --arg shown "$shown" --argjson inRepo "$in_repo" \
+  q -r --arg mode "$1" --arg failOn "$IN_FAIL_ON" --arg prefix "$prefix" --arg shown "$shown" --argjson inRepo "$in_repo" \
     --arg blob "${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY:-}/blob/${GITHUB_SHA:-}/" \
-    -f "$ACTION_DIR/report.jq" "$json" | tr -d '\r'
+    -f "$(native "$here/report.jq")" < "$json" | tr -d '\r'
 }
-report summary >> "$GITHUB_STEP_SUMMARY"
+report summary >> "$summary"
 report annotations
-{ read -r status; read -r verdict; read -r findings; read -r blocking; } < <(report counts)
+{ read -r status; read -r verdict; read -r findings; read -r blocking; read -r nothing; } < <(report counts)
 
 if $in_repo && [ -s "$work/raw.sarif" ]; then
   # paths from the top of the repository; GitHub refuses a file with a result that names no place
   sarif=$work/results.sarif
-  jq --arg prefix "$prefix" '
+  q --arg prefix "$prefix" '
     .runs[].results |= ((. // [])
       | map(select((.locations // []) | length > 0)
       | .locations[].physicalLocation.artifactLocation.uri |= ($prefix + . | split("/") | map(@uri) | join("/"))))' \
-    "$work/raw.sarif" > "$sarif"
+    < "$work/raw.sarif" > "$sarif"
 fi
 
-native() { if [ -n "$1" ] && command -v cygpath >/dev/null; then cygpath -m "$1"; else printf '%s' "$1"; fi; }
+if $in_repo && [ -z "$sarif" ]; then
+  echo "::warning title=MCP Scanner::The report for the Security tab could not be written. The job summary has the findings."
+fi
+
 echo "$findings finding(s), $blocking at or above \"$IN_FAIL_ON\". Status $status, verdict $verdict."
 output status "$status"
 output verdict "$verdict"
@@ -114,12 +133,12 @@ output sarif-file "$(native "$sarif")"
 output category "mcp-scanner$(printf '%s' "${prefix:+/${prefix%/}}" | tr -c 'A-Za-z0-9/._-' '-')"
 if [ "$blocking" -gt 0 ]; then
   output fail "$blocking finding(s) at or above \"$IN_FAIL_ON\". The job summary lists them."
-elif [ "$status" = ERROR ] && [ "$findings" = 0 ]; then
+elif [ "$nothing" = true ]; then
   # a check that checked nothing must not look like a passed one
   if [ -n "$IN_URL" ]; then
     output fail "The server was not checked: the scanner could not talk to it. A server on localhost needs allow-private-networks: true."
   else
-    output fail "Nothing was checked: the scanner found no code it can read in $shown. Is path the folder of the MCP server?"
+    output fail "Nothing was checked: there is no code in \"$shown\" that the scanner can read. Is path the folder of the MCP server?"
   fi
 elif [ "$IN_FAIL_ON_INCOMPLETE" = true ] && [ "$status" != COMPLETED ]; then
   output fail "The scan is incomplete ($status). The job summary says what was not checked."
